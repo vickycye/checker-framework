@@ -6,9 +6,11 @@ import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.Tree;
+import com.sun.source.tree.UnaryTree;
 import javax.lang.model.element.ExecutableElement;
 import org.checkerframework.checker.interning.InterningVisitor;
 import org.checkerframework.checker.interning.qual.EqualsMethod;
+import org.checkerframework.checker.signedness.qual.BitPattern;
 import org.checkerframework.checker.signedness.qual.PolySigned;
 import org.checkerframework.checker.signedness.qual.Signed;
 import org.checkerframework.checker.signedness.qual.Unsigned;
@@ -54,6 +56,16 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
   }
 
   /**
+   * Returns true if an annotated type is annotated as {@link BitPattern}
+   *
+   * @param type the annotated type to be checked
+   * @return true if the annotated type is annotated as {@link BitPattern}
+   */
+  private boolean hasBitPatternAnnotation(AnnotatedTypeMirror type) {
+    return type.hasPrimaryAnnotation(BitPattern.class);
+  }
+
+  /**
    * Enforces the following rules on binary operations involving Unsigned and Signed types:
    *
    * <ul>
@@ -78,6 +90,33 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
     AnnotatedTypeMirror rightOpType = argTypes.second;
 
     Tree.Kind kind = tree.getKind();
+
+    // Check for BitPattern violations first
+    // Forbid arithmetic operations on BitPattern
+    if (kind == Tree.Kind.PLUS
+        || kind == Tree.Kind.MINUS
+        || kind == Tree.Kind.MULTIPLY
+        || kind == Tree.Kind.DIVIDE
+        || kind == Tree.Kind.REMAINDER) {
+      if (hasBitPatternAnnotation(leftOpType)) {
+        checker.reportError(leftOp, "operation.bitpattern", kind, leftOpType, rightOpType);
+        return super.visitBinary(tree, p);
+      } else if (hasBitPatternAnnotation(rightOpType)) {
+        checker.reportError(rightOp, "operation.bitpattern", kind, leftOpType, rightOpType);
+        return super.visitBinary(tree, p);
+      }
+    }
+
+    // Check for string concatenation with BitPattern
+    if (kind == Tree.Kind.PLUS && TreeUtils.isStringConcatenation(tree)) {
+      if (hasBitPatternAnnotation(leftOpType)) {
+        checker.reportError(leftOp, "bitpattern.concat");
+        return super.visitBinary(tree, p);
+      } else if (hasBitPatternAnnotation(rightOpType)) {
+        checker.reportError(rightOp, "bitpattern.concat");
+        return super.visitBinary(tree, p);
+      }
+    }
 
     switch (kind) {
       case DIVIDE:
@@ -253,6 +292,20 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
 
     Tree.Kind kind = tree.getKind();
 
+    // Check for BitPattern violations first
+    // Forbid arithmetic compound assignments on BitPattern
+    if (kind == Tree.Kind.PLUS_ASSIGNMENT
+        || kind == Tree.Kind.MINUS_ASSIGNMENT
+        || kind == Tree.Kind.MULTIPLY_ASSIGNMENT
+        || kind == Tree.Kind.DIVIDE_ASSIGNMENT
+        || kind == Tree.Kind.REMAINDER_ASSIGNMENT) {
+      if (hasBitPatternAnnotation(varType)) {
+        checker.reportError(
+            tree, "compound.assignment.bitpattern", kindWithoutAssignment(kind), varType, exprType);
+        return super.visitCompoundAssignment(tree, p);
+      }
+    }
+
     switch (kind) {
       case DIVIDE_ASSIGNMENT:
       case REMAINDER_ASSIGNMENT:
@@ -328,6 +381,30 @@ public class SignednessVisitor extends BaseTypeVisitor<SignednessAnnotatedTypeFa
         break;
     }
     return super.visitCompoundAssignment(tree, p);
+  }
+
+  /**
+   * Enforces the following rules on unary operations involving BitPattern types:
+   *
+   * <ul>
+   *   <li>Do not allow increment ({@literal {++}}) or decrement ({@literal {--}}) on BitPattern
+   *       types.
+   * </ul>
+   */
+  @Override
+  public Void visitUnary(UnaryTree tree, Void p) {
+    Tree.Kind kind = tree.getKind();
+    if (kind == Tree.Kind.PREFIX_INCREMENT
+        || kind == Tree.Kind.POSTFIX_INCREMENT
+        || kind == Tree.Kind.PREFIX_DECREMENT
+        || kind == Tree.Kind.POSTFIX_DECREMENT) {
+      AnnotatedTypeMirror exprType = atypeFactory.getAnnotatedType(tree.getExpression());
+      if (hasBitPatternAnnotation(exprType)) {
+        checker.reportError(tree, "unary.bitpattern");
+        return super.visitUnary(tree, p);
+      }
+    }
+    return super.visitUnary(tree, p);
   }
 
   @Override
